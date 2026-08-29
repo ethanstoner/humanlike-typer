@@ -82,22 +82,16 @@ if not usedReal then
 hs.eventtap.keyStrokes(c)
 end
 end
-
--- === Text sanitization: allow only standard ASCII characters ===
 local function sanitizeText(s)
   if not s then return "" end
-  -- Common smart punctuation → ASCII
-  -- ’    “ ”    – —    …     NBSP
-  s = s:gsub("’", "'")
-       :gsub("“", '"'):gsub("”", '"')
-       :gsub("–", "-"):gsub("—", "--")
-       :gsub("…", "...")
-       :gsub("\194\160", " ") -- NBSP
-  -- Remove all remaining non-ASCII (keep newline and tab)
-  -- Strip control chars except \n and \t
+
+  -- Preserve UTF-8 / Unicode text
+  s = s:gsub("\r\n", "\n")
+  s = s:gsub("\r", "\n")
+
+  -- Remove control characters except newline and tab
   s = s:gsub("[\000-\008\011\012\014-\031]", "")
-  -- Strip any rune outside printable ASCII range
-  s = s:gsub("[^\n\t\032-\126]", "")
+
   return s
 end
 
@@ -297,32 +291,120 @@ hs.reload()
 end)
 end
 
+
+local function utf8Chars(s)
+  local chars = {}
+
+  for _, code in utf8.codes(s) do
+      table.insert(chars, utf8.char(code))
+  end
+
+  return chars
+end
+
+local function containsNonASCII(s)
+  return s:find("[\128-\255]") ~= nil
+end
+
+local function typeUnicodeChar(c)
+  -- Preserve the original physical-key behavior for ASCII
+  if #c == 1 and pressKeyChar(c) then
+      return
+  end
+
+  -- Unicode character, e.g. Chinese
+  local event = hs.eventtap.event.newKeyEvent({}, "a", true)
+  event:setUnicodeString(c)
+  event:post()
+end
+
+local function typeHumanUnicode(text)
+  typingInProgress = true
+
+  local chars = utf8Chars(text)
+
+  if mbar then mbar:setTitle("●") end
+
+  math.randomseed(os.time())
+  burstWPM, burstCharsLeft = nil, 0
+
+  local i, prev = 1, ""
+
+  local function step()
+      if i > #chars then
+          stopTyping()
+          return
+      end
+
+      local c = chars[i]
+      local nextch = (i < #chars) and chars[i + 1] or nil
+
+      -- Reuse the original timing model
+      local delay = charDelay(c, prev, nextch, 1.0)
+
+      -- Add pauses for common CJK punctuation
+      if c == "，" or c == "、" then
+          delay = delay + math.random(45, 120) / 1000
+      elseif c == "。" or c == "！" or c == "？" then
+          delay = delay + math.random(110, 280) / 1000
+      end
+
+      typeUnicodeChar(c)
+
+      prev = c
+      i = i + 1
+
+      typingTimer = hs.timer.doAfter(delay, step)
+  end
+
+  step()
+end
+
 function typeHuman(text)
-if typingInProgress or not text or #text == 0 then return end
-typingInProgress = true
-text = sanitizeText(text)
-if mbar then mbar:setTitle("●") end
-math.randomseed(os.time())
-burstWPM, burstCharsLeft = nil, 0
-nextAllowedTypoAt = 0
-local i, prev = 1, ""
-local function step()
-if i > #text then stopTyping(); return end
-local c = text:sub(i,i)
-local nextch = (i < #text) and text:sub(i+1,i+1) or nil
-local delay = charDelay(c, prev, nextch, 1.0)
-local consumed = maybeDoTypo(text, i, prev)
-if consumed > 0 then
-prev = text:sub(i + consumed - 1, i + consumed - 1)
-i = i + consumed
-else
-typeChar(c)
-prev = c
-i = i + 1
-end
-typingTimer = hs.timer.doAfter(delay, step)
-end
-step()
+  if typingInProgress or not text or #text == 0 then return end
+
+  text = sanitizeText(text)
+  if #text == 0 then return end
+
+  -- Unicode text uses UTF-8-safe character iteration
+  if containsNonASCII(text) then
+      typeHumanUnicode(text)
+      return
+  end
+
+  -- Original ASCII typing behavior remains unchanged
+  typingInProgress = true
+
+  if mbar then mbar:setTitle("●") end
+
+  math.randomseed(os.time())
+  burstWPM, burstCharsLeft = nil, 0
+  nextAllowedTypoAt = 0
+
+  local i, prev = 1, ""
+
+  local function step()
+      if i > #text then stopTyping(); return end
+
+      local c = text:sub(i, i)
+      local nextch = (i < #text) and text:sub(i + 1, i + 1) or nil
+      local delay = charDelay(c, prev, nextch, 1.0)
+
+      local consumed = maybeDoTypo(text, i, prev)
+
+      if consumed > 0 then
+          prev = text:sub(i + consumed - 1, i + consumed - 1)
+          i = i + consumed
+      else
+          typeChar(c)
+          prev = c
+          i = i + 1
+      end
+
+      typingTimer = hs.timer.doAfter(delay, step)
+  end
+
+  step()
 end
 
 -- Settings panel functions
